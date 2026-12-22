@@ -102,7 +102,7 @@ def parse_legend_file(legend_file):
                 alt = cols[alt_idx]
                 
                 # Store position without 'chr' prefix for matching
-                variants[(chrom, pos)] = (ref, alt)
+                variants.setdefault((chrom, pos), []).append((ref, alt))
                 # Store original chromosome notation
                 original_chroms[chrom] = original_chrom
                 
@@ -144,6 +144,32 @@ def detect_genome_build(vcf_file):
         return build_from_name(vcf_file)
     except:
         return 'unknown'
+
+def pair_records(targets, refs):
+    """Pair the records at one position: identical alleles first, then swapped ones.
+
+    A record left over is compared with a panel record nothing else explains, so a
+    lone mismatch is still counted and a record the panel lacks is not.
+    """
+    pairs, leftover = [], []
+    for target in targets:
+        if target in refs:
+            pairs.append((target, target))
+        elif target[::-1] in refs:
+            pairs.append((target, target[::-1]))
+        else:
+            leftover.append(target)
+    used = {ref for _, ref in pairs}
+    unused = [ref for ref in refs if ref not in used]
+    for target in leftover:
+        if not unused:
+            break
+        ref = next((r for r in unused if is_complement(target[0], r[0]) and is_complement(target[1], r[1])),
+                   next((r for r in unused if is_complement(target[0], r[1]) and is_complement(target[1], r[0])),
+                        unused[0]))
+        unused.remove(ref)
+        pairs.append((target, ref))
+    return pairs
 
 def check_allele_switch(target_vcf, reference_file, output_file, use_legend=False):
     """Check for allele switches between target and reference files"""
@@ -189,7 +215,7 @@ def check_allele_switch(target_vcf, reference_file, output_file, use_legend=Fals
                 original_chrom = chrom
                 # Store without 'chr' prefix for consistent matching
                 chrom = chrom.lstrip('chr')
-                target_variants[(chrom, pos)] = (ref, alt)
+                target_variants.setdefault((chrom, pos), []).append((ref, alt))
                 # Store original chromosome notation
                 original_chroms[chrom] = original_chrom
                 
@@ -200,7 +226,8 @@ def check_allele_switch(target_vcf, reference_file, output_file, use_legend=Fals
                 # Skip malformed lines
                 continue
     
-    print(f"Processed {len(target_variants)} variants from target VCF.")
+    target_total = sum(map(len, target_variants.values()))
+    print(f"Processed {target_total} variants from target VCF.")
     
     # Get variants from reference file
     if use_legend:
@@ -228,7 +255,7 @@ def check_allele_switch(target_vcf, reference_file, output_file, use_legend=Fals
                     original_chrom = chrom
                     # Store without 'chr' prefix for consistent matching
                     chrom = chrom.lstrip('chr')
-                    ref_variants[(chrom, pos)] = (ref, alt)
+                    ref_variants.setdefault((chrom, pos), []).append((ref, alt))
                     # Store original chromosome notation if not already present
                     if chrom not in original_chroms:
                         original_chroms[chrom] = original_chrom
@@ -240,20 +267,20 @@ def check_allele_switch(target_vcf, reference_file, output_file, use_legend=Fals
                 if line_count % 100000 == 0:
                     print(f"Processed {line_count} lines from reference file...")
     
-    print(f"Processed {len(ref_variants)} variants from reference file.")
+    ref_total = sum(map(len, ref_variants.values()))
+    print(f"Processed {ref_total} variants from reference file.")
     
-    # Find common positions
-    common_positions = set(target_variants.keys()) & set(ref_variants.keys())
-    num_common = len(common_positions)
+    # Pair records that share a position by their alleles
+    common_positions = sorted(set(target_variants) & set(ref_variants))
+    pairs = [(key, target, ref) for key in common_positions
+             for target, ref in pair_records(target_variants[key], ref_variants[key])]
+    num_common = len(pairs)
     print(f"Found {num_common} variants at common positions")
     
     # Sample a few common positions for debugging
-    sample_positions = list(common_positions)[:5] if num_common > 0 else []
-    for pos in sample_positions:
-        target_ref, target_alt = target_variants[pos]
-        ref_ref, ref_alt = ref_variants[pos]
-        original_chrom = original_chroms.get(pos[0], f"chr{pos[0]}")
-        print(f"Sample common position: CHROM={original_chrom}, POS={pos[1]}, Target: {target_ref}/{target_alt}, Reference: {ref_ref}/{ref_alt}")
+    for (chrom, position), target, ref in pairs[:5]:
+        original_chrom = original_chroms.get(chrom, f"chr{chrom}")
+        print(f"Sample common position: CHROM={original_chrom}, POS={position}, Target: {target[0]}/{target[1]}, Reference: {ref[0]}/{ref[1]}")
     
     # Check for allele switches
     matched = 0
@@ -266,23 +293,14 @@ def check_allele_switch(target_vcf, reference_file, output_file, use_legend=Fals
     ref_panel_name = reference_file.split('/')[-1].replace('.legend.gz', '').replace('.legend', '')
     ref_panel_file = f"{ref_panel_name}_extracted.legend.gz"
     
-    # Track matched positions for statistics
-    matched_ref_positions = set()
-    
     with open(output_file, "w") as out:
         # Write header for allele switches
         out.write("CHROM\tPOS\tALLELE_SWITCH\n")
         
-        for pos in common_positions:
-            chrom, position = pos
-            target_ref, target_alt = target_variants[pos]
-            ref_ref, ref_alt = ref_variants[pos]
+        for (chrom, position), (target_ref, target_alt), (ref_ref, ref_alt) in pairs:
             
             # Use original chromosome notation with 'chr' prefix
             original_chrom = original_chroms.get(chrom, f"chr{chrom}")
-            
-            # Track this as a matched position
-            matched_ref_positions.add(pos)
             
             # Same alleles
             if target_ref == ref_ref and target_alt == ref_alt:
@@ -308,6 +326,8 @@ def check_allele_switch(target_vcf, reference_file, output_file, use_legend=Fals
                 status = "OTHER"
                 other += 1
     
+    compared = sorted({(key, ref) for key, _, ref in pairs})
+    
     # Create the reference panel legend file with ONLY variants that were compared
     try:
         with gzip.open(ref_panel_file, 'wt') as ref_out:
@@ -316,9 +336,7 @@ def check_allele_switch(target_vcf, reference_file, output_file, use_legend=Fals
 
             # Write ONLY reference variants at common positions (sites that were actually compared)
             variants_written = 0
-            for pos in sorted(common_positions):
-                chrom, position = pos
-                ref_ref, ref_alt = ref_variants[pos]
+            for (chrom, position), (ref_ref, ref_alt) in compared:
                 # Use original chromosome notation
                 original_chrom = original_chroms.get(chrom, f"chr{chrom}")
 
@@ -338,9 +356,7 @@ def check_allele_switch(target_vcf, reference_file, output_file, use_legend=Fals
             variants_written = 0
             with open(ref_panel_file_txt, 'w') as ref_out:
                 ref_out.write("ID\tCHROM\tPOS\tREF\tALT\n")
-                for pos in sorted(common_positions):
-                    chrom, position = pos
-                    ref_ref, ref_alt = ref_variants[pos]
+                for (chrom, position), (ref_ref, ref_alt) in compared:
                     original_chrom = original_chroms.get(chrom, f"chr{chrom}")
                     variant_id = f"{original_chrom}:{position}:{ref_ref}:{ref_alt}"
                     ref_out.write(f"{variant_id}\t{original_chrom}\t{position}\t{ref_ref}\t{ref_alt}\n")
@@ -357,18 +373,18 @@ def check_allele_switch(target_vcf, reference_file, output_file, use_legend=Fals
     
     # Print summary
     print("\nResults Summary:")
-    print(f"Total variants in target VCF: {len(target_variants)}")
-    print(f"Total variants in reference: {len(ref_variants)}")
+    print(f"Total variants in target VCF: {target_total}")
+    print(f"Total variants in reference: {ref_total}")
     print(f"Total variants at common positions: {num_common}")
     
     # Calculate overlap percentages
-    if len(target_variants) > 0:
-        target_overlap_pct = (num_common / len(target_variants)) * 100
-        print(f"Overlap with target VCF: {num_common}/{len(target_variants)} ({target_overlap_pct:.2f}%)")
+    if target_total > 0:
+        target_overlap_pct = (num_common / target_total) * 100
+        print(f"Overlap with target VCF: {num_common}/{target_total} ({target_overlap_pct:.2f}%)")
     
-    if len(ref_variants) > 0:
-        ref_overlap_pct = (num_common / len(ref_variants)) * 100
-        print(f"Overlap with reference: {num_common}/{len(ref_variants)} ({ref_overlap_pct:.2f}%)")
+    if ref_total > 0:
+        ref_overlap_pct = (len(compared) / ref_total) * 100
+        print(f"Overlap with reference: {len(compared)}/{ref_total} ({ref_overlap_pct:.2f}%)")
     
     if num_common > 0:
         print(f"Matched variants: {matched} ({matched/num_common*100:.2f}%)")
@@ -381,9 +397,9 @@ def check_allele_switch(target_vcf, reference_file, output_file, use_legend=Fals
     
     print(f"Switched alleles written to file: {output_file}")
     print(f"Reference panel legend file created: {ref_panel_file}")
-    print(f"Total variants in source reference: {len(ref_variants)}")
-    print(f"Variants compared (written to extracted legend): {len(common_positions)}")
-    print(f"  - Matched: {len(matched_ref_positions)}")
+    print(f"Total variants in source reference: {ref_total}")
+    print(f"Variants compared (written to extracted legend): {len(compared)}")
+    print(f"  - Matched: {num_common}")
     print(f"  - Switched: {switched}")
 
 def is_complement(allele1, allele2):

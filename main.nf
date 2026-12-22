@@ -335,30 +335,13 @@ process REMOVE_SWITCHED_SITES {
     script:
     prefix = "${chr}_${target_vcf.simpleName}"
     """
-    # Convert the 1-based allele switch results to BED format (0-based)
-    # Skip header and adjust positions to 0-based
-    awk 'NR>1 {print \$1"\\t"(\$2-1)"\\t"\$2}' ${switch_results} > exclude_sites.bed
-    
-    # Check if there are any sites to exclude
-    EXCLUDE_COUNT=\$(wc -l < exclude_sites.bed || echo 0)
-    
-    if [ \$EXCLUDE_COUNT -eq 0 ] || [ ! -s exclude_sites.bed ]; then
-        echo "No sites to exclude for chromosome ${chr} - copying original VCF"
-        cp ${target_vcf} ${prefix}.noswitch.vcf.gz
-    else
-        echo "Found \$EXCLUDE_COUNT sites to exclude for chromosome ${chr}"
-        # Create a fixed VCF by excluding the sites with allele switches
-        bcftools view -T ^exclude_sites.bed ${target_vcf} -Oz -o ${prefix}.noswitch.vcf.gz
-    fi
+    # Drop the switched records only: other records at the same position stay
+    set -o pipefail
+    bcftools view ${target_vcf} | remove_switched.py ${switch_results} | bcftools view -Oz -o ${prefix}.noswitch.vcf.gz
     
     # Index the fixed VCF
     bcftools index --tbi ${prefix}.noswitch.vcf.gz
     
-    # Count the number of sites removed
-    echo "Chromosome ${chr}: Removed \$EXCLUDE_COUNT sites with allele switches"
-    
-    # Clean up
-    rm -f exclude_sites.bed
     """
 }
 
