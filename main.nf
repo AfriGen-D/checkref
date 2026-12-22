@@ -414,120 +414,8 @@ process CORRECT_SWITCHED_SITES {
         exit 0
     fi
     
-    # Create a file with just the sites to be fixed
-    awk 'NR>1 {print \$1"\\t"\$2"\\t"\$3}' ${switch_results} > sites_to_fix.txt
-    
-    # Create a Python script to fix the allele switches
-    echo '#!/usr/bin/env python3
-import sys
-import gzip
-import re
-import os
-
-# Load the sites to fix from file
-sites_to_fix = {}
-build_mismatch_count = 0
-with open("sites_to_fix.txt", "r") as f:
-    for line in f:
-        parts = line.strip().split("\\t")
-        if len(parts) >= 3:
-            chrom = parts[0]
-            pos = parts[1]
-            allele_info = parts[2]
-
-            # Parse allele info (format: "REF>ALT|CORRECT_REF>CORRECT_ALT")
-            match = re.match(r"([ACGT])>([ACGT])\\|([ACGT])>([ACGT])", allele_info)
-            if match:
-                vcf_ref, vcf_alt, correct_ref, correct_alt = match.groups()
-                # Only process if we are switching ALT alleles, not REF alleles
-                # REF allele changes indicate genome build mismatches
-                if vcf_ref == correct_alt and vcf_alt == correct_ref:
-                    sites_to_fix[(chrom, pos)] = (vcf_ref, vcf_alt, correct_ref, correct_alt)
-                else:
-                    build_mismatch_count += 1
-                    print(f"WARNING: Skipping position {chrom}:{pos} - REF allele change detected (possible build mismatch)")
-
-print(f"Loaded {len(sites_to_fix)} sites for correction")
-if build_mismatch_count > 0:
-    print(f"WARNING: Skipped {build_mismatch_count} sites due to potential genome build mismatches")
-
-# Process the VCF file
-vcf_file = sys.argv[1]
-output_file = sys.argv[2]
-
-# Determine if file is gzipped
-is_gzipped = vcf_file.endswith(".gz")
-open_func = gzip.open if is_gzipped else open
-mode = "rt" if is_gzipped else "r"
-
-# Determine output format
-out_is_gzipped = output_file.endswith(".gz")
-out_open_func = gzip.open if out_is_gzipped else open
-out_mode = "wt" if out_is_gzipped else "w"
-
-# Read and correct the VCF
-fixed_count = 0
-header_written = False
-contig_written = False
-with open_func(vcf_file, mode) as infile, out_open_func(output_file, out_mode) as outfile:
-    for line in infile:
-        if line.startswith("#"):
-            # Add contig and SWITCHED INFO field declarations before #CHROM line
-            if line.startswith("#CHROM"):
-                if not contig_written:
-                    # Add contig definition for the chromosome if not present
-                    # Get chromosome from first site to fix
-                    for (site_chrom, _) in sites_to_fix.keys():
-                        outfile.write(f"##contig=<ID={site_chrom}>\\n")
-                        break
-                    contig_written = True
-                if not header_written:
-                    outfile.write("##INFO=<ID=SWITCHED,Number=0,Type=Flag,Description=\\"Alleles were switched to match reference\\">\\n")
-                    header_written = True
-            outfile.write(line)
-            continue
-        
-        parts = line.strip().split("\\t")
-        if len(parts) >= 8:  # Ensure VCF has at least 8 columns
-            chrom = parts[0]
-            pos = parts[1]
-            ref = parts[3]
-            alt = parts[4]
-            info = parts[7]
-            
-            # Check if this site needs correction
-            if (chrom, pos) in sites_to_fix:
-                old_ref, old_alt, new_ref, new_alt = sites_to_fix[(chrom, pos)]
-                
-                # Make sure the reference alleles match
-                if ref == old_ref and alt == old_alt:
-                    # Update the alleles
-                    parts[3] = new_ref
-                    parts[4] = new_alt
-                    
-                    # Mark in INFO field
-                    if info == ".":
-                        parts[7] = "SWITCHED=1"
-                    else:
-                        parts[7] += ";SWITCHED=1"
-                    
-                    fixed_count += 1
-            
-            # Write the updated line
-            outfile.write("\\t".join(parts) + "\\n")
-
-# Write the counts to files for reporting
-with open("fixed_count.txt", "w") as f:
-    f.write(str(fixed_count))
-with open("failed_count.txt", "w") as f:
-    f.write(str(build_mismatch_count))
-' > fix_allele_switches.py
-
-    # Make the script executable
-    chmod +x fix_allele_switches.py
-    
-    # Run the script to fix the allele switches
-    python3 fix_allele_switches.py ${target_vcf} ${prefix}.temp.vcf.gz
+    # Swap REF/ALT and recode genotypes, dosages and allele counts to match
+    swap_alleles.py ${target_vcf} ${switch_results} ${prefix}.temp.vcf.gz
     
     # Sort and index the corrected VCF
     bcftools sort ${prefix}.temp.vcf.gz -Oz -o ${prefix}.corrected.vcf.gz
@@ -539,7 +427,7 @@ with open("failed_count.txt", "w") as f:
     echo "Chromosome ${chr}: Corrected \$CORRECTED sites, Failed \$FAILED sites"
     
     # Clean up temporary files (but keep the count files for output)
-    rm -f fix_allele_switches.py sites_to_fix.txt ${prefix}.temp.vcf.gz
+    rm -f ${prefix}.temp.vcf.gz
     """
 }
 
