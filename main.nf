@@ -205,7 +205,6 @@ process CHECK_ALLELE_SWITCH {
     tuple val(chr), path(target_vcf), path("${prefix}_allele_switch_results.tsv"), emit: switch_results
     path "${prefix}_allele_switch_summary.txt", emit: summary
     path "*.legend.gz", emit: ref_legend, optional: true
-    path "BUILD_MISMATCH_DETECTED", emit: build_mismatch, optional: true
 
     script:
     prefix = "${chr}_${target_vcf.simpleName}"
@@ -222,28 +221,6 @@ process CHECK_ALLELE_SWITCH {
 
     # Run the allele switch checker (generates extracted legend file)
     python3 ${projectDir}/bin/check_allele_switch.py \$TARGET_VCF \$REFERENCE_LEGEND ${report} --legend > ${summary}
-
-    # Check if build mismatch was detected
-    if [ -f "BUILD_MISMATCH_DETECTED" ]; then
-        # Display the graceful exit message
-        echo ""
-        echo "╔════════════════════════════════════════════════════════════════════════════════╗"
-        echo "║                           WORKFLOW TERMINATED                                  ║"
-        echo "║                        Genome Build Mismatch Detected                          ║"
-        echo "╚════════════════════════════════════════════════════════════════════════════════╝"
-        echo ""
-        echo "The CheckRef workflow has detected that your target VCF and reference legend"
-        echo "files are using different genome builds (e.g., hg19 vs hg38)."
-        echo ""
-        echo "This would produce incorrect allele switch detection results."
-        echo ""
-        echo "Please fix this by:"
-        echo "• Using files with matching genome builds, OR"
-        echo "• Converting one file to match the other using liftOver tools"
-        echo ""
-        echo "Check the summary files in your output directory for detailed build information."
-        echo ""
-    fi
     """
 }
 
@@ -989,19 +966,7 @@ Full diagnostic report: ${reportPath}
     // Run allele switch checking for each matched pair
     CHECK_ALLELE_SWITCH(matched_inputs_checked)
 
-    // Check if any build mismatches were detected
-    CHECK_ALLELE_SWITCH.out.build_mismatch
-        .collect()
-        .ifEmpty([])
-        .map { files -> 
-            if (files.size() > 0) {
-                log.error "Genome build mismatch detected - workflow cannot proceed"
-                System.exit(0)
-            }
-            return files
-        }
-
-    // Create fixed VCFs using the specified method (only if no build mismatch)
+    // Create fixed VCFs using the specified method
     if (params.fixMethod == 'correct') {
         // Fix VCF by correcting allele switches
         CORRECT_SWITCHED_SITES(CHECK_ALLELE_SWITCH.out.switch_results)
@@ -1052,6 +1017,25 @@ workflow.onError {
         if (params.outputDir) existingCandidates << file("${params.outputDir}/logs/fedimpute_error.json")
         if (existingCandidates.any { it.exists() && it.text?.trim() }) {
             return  // a specific code was already emitted; don't clobber
+        }
+
+        def mismatch = "${workflow.errorReport}" =~ /BUILD_MISMATCH target=(hg19|hg38) reference=(hg19|hg38)/
+        if (mismatch.find()) {
+            def codes = [hg19: 'b37', hg38: 'b38']
+            def source = codes[mismatch.group(1)]
+            def target = codes[mismatch.group(2)]
+            writeStructuredErrorPayload([
+                code: 'BUILD_MISMATCH',
+                severity: 'user_error',
+                summary: "Build mismatch -- VCF is ${source}, reference panel is ${target}.".toString(),
+                remediation: [
+                    kind: 'run_workflow',
+                    workflow_slug: 'vcf-liftover',
+                    params: [source_build: source, target_build: target],
+                    hint: "Run VCF Liftover (${source} -> ${target}) on your VCF, then resubmit.".toString(),
+                ],
+            ])
+            return
         }
 
         def cause = workflow.errorMessage ?: workflow.errorReport ?: 'unknown'

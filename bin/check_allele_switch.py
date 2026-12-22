@@ -119,11 +119,20 @@ def parse_legend_file(legend_file):
     
     return variants, original_chroms
 
+def build_from_name(path):
+    """Build named in the file name. Directory names and positions say nothing reliable."""
+    name = os.path.basename(path)
+    if 'hg38' in name or 'GRCh38' in name:
+        return 'hg38'
+    if 'hg19' in name or 'GRCh37' in name:
+        return 'hg19'
+    return 'unknown'
+
 def detect_genome_build(vcf_file):
     """Detect genome build from VCF file"""
     try:
         # Check VCF header for build information
-        header_cmd = f"bcftools view -h {vcf_file}"
+        header_cmd = f"bcftools view -h --no-version {vcf_file}"
         header_output = run_command(header_cmd)
 
         # Look for build indicators in header
@@ -132,48 +141,7 @@ def detect_genome_build(vcf_file):
         elif 'GRCh37' in header_output or 'hg19' in header_output:
             return 'hg19'
 
-        # Check filename for build indicators
-        if 'hg38' in vcf_file or 'GRCh38' in vcf_file:
-            return 'hg38'
-        elif 'hg19' in vcf_file or 'GRCh37' in vcf_file:
-            return 'hg19'
-
-        return 'unknown'
-    except:
-        return 'unknown'
-
-def detect_legend_build(legend_file):
-    """Detect genome build from legend file"""
-    try:
-        # Check filename for build indicators
-        if 'hg38' in legend_file or 'GRCh38' in legend_file or '2025' in legend_file:
-            return 'hg38'
-        elif 'hg19' in legend_file or 'GRCh37' in legend_file:
-            return 'hg19'
-
-        # Check file content for build indicators (sample a few positions)
-        open_func = gzip.open if legend_file.endswith('.gz') else open
-        mode = 'rt' if legend_file.endswith('.gz') else 'r'
-
-        with open_func(legend_file, mode) as f:
-            # Skip header
-            header = f.readline()
-            # Check first few variants for typical hg38 vs hg19 position ranges
-            for i, line in enumerate(f):
-                if i >= 10:  # Check first 10 variants
-                    break
-                parts = line.strip().split()
-                if len(parts) >= 3:
-                    try:
-                        pos = int(parts[2])  # Assuming POS is in column 2
-                        # hg38 typically has different position ranges than hg19
-                        # This is a heuristic based on common patterns
-                        if pos > 50000000:  # Large positions more common in hg38
-                            return 'likely_hg38'
-                    except:
-                        continue
-
-        return 'unknown'
+        return build_from_name(vcf_file)
     except:
         return 'unknown'
 
@@ -183,45 +151,17 @@ def check_allele_switch(target_vcf, reference_file, output_file, use_legend=Fals
 
     # Detect genome builds
     target_build = detect_genome_build(target_vcf)
-    legend_build = detect_legend_build(reference_file)
+    legend_build = build_from_name(reference_file)
 
     print(f"Detected target VCF build: {target_build}")
     print(f"Detected reference legend build: {legend_build}")
 
-    # Check for build mismatches
-    build_mismatch = False
-    if target_build != 'unknown' and legend_build != 'unknown':
-        if (target_build == 'hg19' and legend_build in ['hg38', 'likely_hg38']) or \
-           (target_build == 'hg38' and legend_build == 'hg19'):
-            build_mismatch = True
-
-    # Handle build mismatches
-    if build_mismatch:
-        print("\n" + "="*80)
-        print("GENOME BUILD MISMATCH DETECTED")
-        print("="*80)
-        print(f"Target VCF build:     {target_build}")
-        print(f"Reference build:      {legend_build}")
-        print("\nThis analysis cannot proceed because comparing variants between")
-        print("different genome builds will produce incorrect results.")
-        print("\nTo fix this issue:")
-        print("1. Ensure both files use the same genome build (hg19/GRCh37 OR hg38/GRCh38)")
-        print("2. Use liftOver or similar tools to convert between builds if needed")
-        print("3. Check file documentation to confirm the correct genome build")
-        print("\nWorkflow terminated to prevent incorrect analysis.")
-        print("="*80)
-
-        # Create an empty output file to prevent downstream errors
-        with open(output_file, 'w') as f:
-            f.write("CHROM\tPOS\tALLELE_SWITCH\n")
-            f.write("# No results - genome build mismatch detected\n")
-
-        # Use a different approach - create a special marker file and exit normally
-        import os
-        with open('BUILD_MISMATCH_DETECTED', 'w') as f:
-            f.write("Build mismatch detected - workflow should terminate\n")
-
-        sys.exit(0)  # Exit normally
+    # A real mismatch must fail the run: an empty result would let the fix step
+    # publish the input unchanged.
+    if 'unknown' not in (target_build, legend_build) and target_build != legend_build:
+        sys.exit(f"BUILD_MISMATCH target={target_build} reference={legend_build}\n"
+                 "The target VCF and the reference panel use different genome builds. "
+                 "Lift over the VCF or choose a panel on the same build.")
 
     # Warn about uncertain builds
     if target_build == 'unknown' or legend_build == 'unknown':
