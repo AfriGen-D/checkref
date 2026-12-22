@@ -6,15 +6,15 @@ import argparse
 import gzip
 import os
 
-def run_command(cmd):
-    """Run a shell command and return the output"""
-    proc = subprocess.Popen(cmd, shell=True, stdout=subprocess.PIPE, stderr=subprocess.PIPE)
-    stdout, stderr = proc.communicate()
-    if proc.returncode != 0:
-        print(f"Error executing command: {cmd}")
-        print(stderr.decode())
-        sys.exit(1)
-    return stdout.decode()
+def write_snps(vcf_file, table):
+    """Write CHROM, POS, REF, ALT of the SNPs. No shell: file names are user input."""
+    view = subprocess.Popen(['bcftools', 'view', '-v', 'snps', vcf_file], stdout=subprocess.PIPE)
+    with open(table, 'w') as out:
+        query = subprocess.run(['bcftools', 'query', '-f', '%CHROM\\t%POS\\t%REF\\t%ALT\\n'],
+                               stdin=view.stdout, stdout=out)
+    view.stdout.close()
+    if view.wait() or query.returncode:
+        sys.exit(f"bcftools could not read {vcf_file}")
 
 def parse_legend_file(legend_file):
     """Parse a legend file and return variants information"""
@@ -132,8 +132,8 @@ def detect_genome_build(vcf_file):
     """Detect genome build from VCF file"""
     try:
         # Check VCF header for build information
-        header_cmd = f"bcftools view -h --no-version {vcf_file}"
-        header_output = run_command(header_cmd)
+        header_output = subprocess.run(['bcftools', 'view', '-h', '--no-version', vcf_file],
+                                       capture_output=True, text=True, check=True).stdout
 
         # Look for build indicators in header
         if 'GRCh38' in header_output or 'hg38' in header_output:
@@ -171,8 +171,7 @@ def check_allele_switch(target_vcf, reference_file, output_file, use_legend=Fals
 
     # Get variants from target VCF
     print("Extracting variants from target VCF...")
-    target_view_cmd = f"bcftools view -v snps {target_vcf} | bcftools query -f '%CHROM\\t%POS\\t%REF\\t%ALT\\n' > target_variants.txt"
-    run_command(target_view_cmd)
+    write_snps(target_vcf, "target_variants.txt")
     
     target_variants = {}
     original_chroms = {}
@@ -213,8 +212,7 @@ def check_allele_switch(target_vcf, reference_file, output_file, use_legend=Fals
                 original_chroms[chrom] = ref_chroms[chrom]
     else:
         print("Extracting variants from reference VCF...")
-        ref_view_cmd = f"bcftools view -v snps {reference_file} | bcftools query -f '%CHROM\\t%POS\\t%REF\\t%ALT\\n' > ref_variants.txt"
-        run_command(ref_view_cmd)
+        write_snps(reference_file, "ref_variants.txt")
         
         ref_variants = {}
         print("Processing reference variants...")
@@ -353,9 +351,9 @@ def check_allele_switch(target_vcf, reference_file, output_file, use_legend=Fals
             print(f"Error creating uncompressed legend file: {e2}")
     
     # Clean up
-    run_command("rm target_variants.txt")
+    os.remove("target_variants.txt")
     if not use_legend:
-        run_command("rm ref_variants.txt")
+        os.remove("ref_variants.txt")
     
     # Print summary
     print("\nResults Summary:")

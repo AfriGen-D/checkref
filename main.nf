@@ -220,7 +220,7 @@ process CHECK_ALLELE_SWITCH {
     echo "Using reference legend: \$REFERENCE_LEGEND"
 
     # Run the allele switch checker (generates extracted legend file)
-    python3 ${projectDir}/bin/check_allele_switch.py \$TARGET_VCF \$REFERENCE_LEGEND ${report} --legend > ${summary}
+    python3 ${projectDir}/bin/check_allele_switch.py "\$TARGET_VCF" "\$REFERENCE_LEGEND" ${report} --legend > ${summary}
     """
 }
 

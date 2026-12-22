@@ -78,5 +78,12 @@ class BuildCheck(unittest.TestCase):
             self.assertIsNone(out)
 
 
+    def test_file_names_never_reach_a_shell(self):
+        run, out = check(vcf_name="a;touch${IFS}pwned;.vcf")
+        self.assertEqual(run.returncode, 0, run.stderr)
+        self.assertNotIn("pwned\n", run.stdout.splitlines(keepends=True))
+        self.assertIn("chr1\t150000000\tA>G|G>A", out)
+
+
 if __name__ == "__main__":
     unittest.main()
