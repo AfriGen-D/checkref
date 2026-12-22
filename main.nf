@@ -643,7 +643,7 @@ process CREATE_SUMMARY {
         
         # Add to totals (handle missing values)
         TOTAL_TARGET_VARIANTS=\$((TOTAL_TARGET_VARIANTS + \${TARGET_VAR:-0}))
-        TOTAL_REF_VARIANTS=\${REF_VAR:-0}  # Use reference from last file (should be same for all)
+        TOTAL_REF_VARIANTS=\$((TOTAL_REF_VARIANTS + \${REF_VAR:-0}))
         TOTAL_COMMON_VARIANTS=\$((TOTAL_COMMON_VARIANTS + \${COMMON_VAR:-0}))
         TOTAL_MATCHED=\$((TOTAL_MATCHED + \${MATCHED:-0}))
         TOTAL_SWITCHED=\$((TOTAL_SWITCHED + \${SWITCHED:-0}))
