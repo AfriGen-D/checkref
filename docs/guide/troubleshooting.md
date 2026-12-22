@@ -98,12 +98,10 @@ ERROR ~ No reference legend files found with pattern: /path/*.legend.gz
 
 **Message**:
 ```
-╔════════════════════════════════════════════╗
-║       GENOME BUILD MISMATCH DETECTED       ║
-╚════════════════════════════════════════════╝
+BUILD_MISMATCH target=hg19 reference=hg38
 ```
 
-**Cause**: VCF and legend files use different genome builds (e.g., hg19 vs hg38)
+**Cause**: the VCF and the legend file name different genome builds. The VCF build is read from its header, then its file name. The panel build is read from the legend file name (`hg19`, `GRCh37`, `hg38` or `GRCh38`). If either is not stated, the run continues with a warning. A mismatch fails the run and no VCF is published.
 
 **Evidence**:
 - REF alleles differ at the same position
